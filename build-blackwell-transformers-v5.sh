@@ -28,6 +28,7 @@ cd "$(dirname "$0")"
 echo ">>> Stage 1: Building base Blackwell image..."
 docker buildx build \
     --target framework \
+    --progress=plain \
     --platform linux/amd64 \
     -f docker/Dockerfile.blackwell \
     --build-arg CUDA_VERSION=12.9.1 \

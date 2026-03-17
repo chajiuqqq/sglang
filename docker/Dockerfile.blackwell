@@ -34,7 +34,14 @@ ENV DEBIAN_FRONTEND=noninteractive \
     CUDA_HOME=/usr/local/cuda \
     CUDA_VERSION=${CUDA_VERSION} \
     GDRCOPY_HOME=/usr/src/gdrdrv-${GDRCOPY_VERSION}/ \
-    FLASHINFER_VERSION=${FLASHINFER_VERSION} \
+    FLASHINFER_VERSION=${FLASHINFER_VERSION}
+
+ENV http_proxy=http://172.17.0.1:7890 \
+    https_proxy=http://172.17.0.1:7890 \
+    all_proxy=http://172.17.0.1:7890 \
+    HTTP_PROXY=http://172.17.0.1:7890 \
+    HTTPS_PROXY=http://172.17.0.1:7890 \
+    ALL_PROXY=http://172.17.0.1:7890 \
     # ===== BLACKWELL SM_120A SUPPORT =====
     # Enable flashinfer JIT compilation for Blackwell architecture
     FLASHINFER_CUDA_ARCH_LIST="${FLASHINFER_CUDA_ARCH_LIST}" \
@@ -43,6 +50,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # Build optimization: use MAX_JOBS for parallel compilation, disable NVCC_THREADS
     MAX_JOBS=128 \
     NVCC_THREADS=1
+
+# Force apt to use proxy even if environment handling differs across tools.
+RUN printf 'Acquire::http::Proxy "%s";\nAcquire::https::Proxy "%s";\n' "$http_proxy" "$https_proxy" > /etc/apt/apt.conf.d/99proxy
 
 # Add GKE default lib and bin locations
 ENV PATH="${PATH}:/usr/local/nvidia/bin" \
@@ -56,20 +66,29 @@ fi
 
 # Python setup
 RUN --mount=type=cache,target=/var/cache/apt,id=base-apt \
-    apt update && apt install -y --no-install-recommends wget software-properties-common \
+    apt-config dump | grep -i 'Acquire::.*Proxy' \
+    && apt update \
+    && apt install -y --no-install-recommends wget software-properties-common \
     && add-apt-repository ppa:deadsnakes/ppa -y \
     && apt install -y --no-install-recommends python3.12-full python3.12-dev python3.10-venv \
     && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.10 1 \
     && update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.12 2 \
     && update-alternatives --set python3 /usr/bin/python3.12 \
-    && wget -q https://bootstrap.pypa.io/get-pip.py \
+    && echo "Downloading get-pip.py (proxy: ${https_proxy:-none})" \
+    && if ! wget --tries=3 --retry-connrefused --waitretry=2 --timeout=20 -S -O get-pip.py https://bootstrap.pypa.io/get-pip.py; then \
+        echo "Failed to download get-pip.py"; \
+        env | grep -i proxy || true; \
+        wget --spider -S --timeout=20 https://bootstrap.pypa.io/get-pip.py || true; \
+        exit 8; \
+    fi \
     && python3 get-pip.py --break-system-packages \
     && rm get-pip.py \
     && rm -f /usr/lib/python3.12/EXTERNALLY-MANAGED
 
 # Install system dependencies
 RUN --mount=type=cache,target=/var/cache/apt,id=base-apt \
-    apt update && apt install -y --no-install-recommends \
+    apt update \
+    && apt install -y --no-install-recommends \
     build-essential \
     cmake \
     git \
@@ -161,7 +180,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
         elif [ "$CUDA_VERSION" = "12.8.1" ] || [ "$CUDA_VERSION" = "12.9.1" ]; then \
             python3 -m pip install sgl-kernel==${SGL_KERNEL_VERSION}; \
         elif [ "$CUDA_VERSION" = "13.0.1" ]; then \
-            python3 -m pip install https://github.com/sgl-project/whl/releases/download/v${SGL_KERNEL_VERSION}/sgl_kernel-${SGL_KERNEL_VERSION}+cu130-cp310-abi3-manylinux2014_$(uname -m).whl --force-reinstall --no-deps; \
+            python3 -m pip install https://${GITHUB_ARTIFACTORY}/sgl-project/whl/releases/download/v${SGL_KERNEL_VERSION}/sgl_kernel-${SGL_KERNEL_VERSION}+cu130-cp310-abi3-manylinux2014_$(uname -m).whl --force-reinstall --no-deps; \
         fi; \
     fi
 
@@ -223,13 +242,13 @@ WORKDIR /sgl-workspace
 
 RUN set -eux; \
     if [ "$GRACE_BLACKWELL" = "1" ]; then \
-      git clone https://github.com/fzyzcjy/DeepEP.git && \
+      git clone https://${GITHUB_ARTIFACTORY}/fzyzcjy/DeepEP.git && \
       cd DeepEP && \
       git checkout ${GRACE_BLACKWELL_DEEPEP_BRANCH} && \
       sed -i 's/#define NUM_CPU_TIMEOUT_SECS 100/#define NUM_CPU_TIMEOUT_SECS 1000/' csrc/kernels/configs.cuh && \
       cd .. ; \
     elif [ "$HOPPER_SBO" = "1" ]; then \
-      git clone https://github.com/deepseek-ai/DeepEP.git -b antgroup-opt && \
+      git clone https://${GITHUB_ARTIFACTORY}/deepseek-ai/DeepEP.git -b antgroup-opt && \
       cd DeepEP && \
       git checkout ${HOPPER_SBO_DEEPEP_COMMIT} && \
       sed -i 's/#define NUM_CPU_TIMEOUT_SECS 100/#define NUM_CPU_TIMEOUT_SECS 1000/' csrc/kernels/configs.cuh && \
